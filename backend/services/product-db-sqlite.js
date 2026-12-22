@@ -18,7 +18,7 @@ db.exec(`
     image_url TEXT, images TEXT, url TEXT,
     category TEXT, subcategory TEXT, feed_category TEXT,
     gender TEXT, color TEXT, size TEXT, material TEXT,
-    on_sale INTEGER, network TEXT, updated_at INTEGER
+    on_sale INTEGER, network TEXT, regions TEXT DEFAULT '', updated_at INTEGER
   );
   CREATE INDEX IF NOT EXISTS idx_cat ON products(category);
   CREATE INDEX IF NOT EXISTS idx_sub ON products(subcategory);
@@ -28,14 +28,17 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_upd ON products(updated_at);
 `);
 
+// Migration: add `regions` to tables created before geo filtering existed.
+try { db.exec("ALTER TABLE products ADD COLUMN regions TEXT DEFAULT ''"); } catch (e) { /* column already exists */ }
+
 const upsert = db.prepare(`
   INSERT INTO products (id,name,description,brand,brand_logo,advertiser,price,price_old,currency,
-    image_url,images,url,category,subcategory,feed_category,gender,color,size,material,on_sale,network,updated_at)
+    image_url,images,url,category,subcategory,feed_category,gender,color,size,material,on_sale,network,regions,updated_at)
   VALUES (@id,@name,@description,@brand,@brand_logo,@advertiser,@price,@price_old,@currency,
-    @image_url,@images,@url,@category,@subcategory,@feed_category,@gender,@color,@size,@material,@on_sale,@network,@updated_at)
+    @image_url,@images,@url,@category,@subcategory,@feed_category,@gender,@color,@size,@material,@on_sale,@network,@regions,@updated_at)
   ON CONFLICT(id) DO UPDATE SET
     name=@name,price=@price,price_old=@price_old,image_url=@image_url,images=@images,url=@url,
-    category=@category,subcategory=@subcategory,brand_logo=@brand_logo,on_sale=@on_sale,updated_at=@updated_at
+    category=@category,subcategory=@subcategory,brand_logo=@brand_logo,on_sale=@on_sale,regions=@regions,updated_at=@updated_at
 `);
 
 async function init() { /* tables already created above */ }
@@ -49,7 +52,7 @@ async function upsertMany(products, runStamp) {
       images: JSON.stringify(p.images || []), url: p.url || '', category: p.category || 'women',
       subcategory: p.subcategory || '', feed_category: p.feed_category || '', gender: p.gender || 'unisex',
       color: p.color || '', size: p.size || '', material: p.material || '', on_sale: p.on_sale ? 1 : 0,
-      network: p.network || 'admitad', updated_at: runStamp,
+      network: p.network || 'admitad', regions: p.regions || '', updated_at: runStamp,
     });
   });
   tx(products);
@@ -59,8 +62,28 @@ async function pruneOld(runStamp) {
   return db.prepare('DELETE FROM products WHERE updated_at < ?').run(runStamp).changes;
 }
 
-async function query({ category, subcategory, gender, brand, advertiser, color, size, onSale, minprice, maxprice, q, sort, limit = 24, page = 1 } = {}) {
+// Regions a visitor from `region` is forced to see ONLY their own country's
+// products for (global catalogue hidden). Set env REGION_STRICT="IN" to make
+// India visitors see India-only products once India feeds are populated.
+// Default (unset) = India-FIRST: India visitors see India products + global.
+const STRICT_REGIONS = (process.env.REGION_STRICT || '').toUpperCase().split(',').map(s => s.trim()).filter(Boolean);
+
+async function query({ category, subcategory, gender, brand, advertiser, color, size, onSale, minprice, maxprice, q, sort, region, limit = 24, page = 1 } = {}) {
   const where = []; const params = {};
+  // Geo filter: products whose `regions` is empty are GLOBAL (everyone sees them);
+  // a product tagged e.g. 'IN' is shown only to IN visitors. In strict mode a
+  // visitor from a strict region sees ONLY their region's products.
+  const R = (region || '').toUpperCase();
+  if (R) {
+    if (STRICT_REGIONS.includes(R)) {
+      where.push("(',' || regions || ',') LIKE @regmatch"); params.regmatch = `%,${R},%`;
+    } else {
+      where.push("(regions IS NULL OR regions = '' OR (',' || regions || ',') LIKE @regmatch)"); params.regmatch = `%,${R},%`;
+    }
+  } else {
+    // No region context: hide region-exclusive products from the global view.
+    where.push("(regions IS NULL OR regions = '')");
+  }
   if (category)    { where.push('category = @category'); params.category = category; }
   if (subcategory) { where.push('subcategory = @subcategory'); params.subcategory = subcategory; }
   if (gender)      { where.push('gender = @gender'); params.gender = gender; }

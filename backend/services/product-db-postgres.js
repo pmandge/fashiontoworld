@@ -19,8 +19,9 @@ async function init() {
       image_url TEXT, images JSONB, url TEXT,
       category TEXT, subcategory TEXT, feed_category TEXT,
       gender TEXT, color TEXT, size TEXT, material TEXT,
-      on_sale BOOLEAN, network TEXT, updated_at BIGINT
+      on_sale BOOLEAN, network TEXT, regions TEXT DEFAULT '', updated_at BIGINT
     );
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS regions TEXT DEFAULT '';
     CREATE INDEX IF NOT EXISTS idx_cat ON products(category);
     CREATE INDEX IF NOT EXISTS idx_sub ON products(subcategory);
     CREATE INDEX IF NOT EXISTS idx_gender ON products(gender);
@@ -49,11 +50,11 @@ async function upsertMany(products, runStamp) {
     await client.query('BEGIN');
     const text = `
       INSERT INTO products (id,name,description,brand,brand_logo,advertiser,price,price_old,currency,
-        image_url,images,url,category,subcategory,feed_category,gender,color,size,material,on_sale,network,updated_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+        image_url,images,url,category,subcategory,feed_category,gender,color,size,material,on_sale,network,updated_at,regions)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
       ON CONFLICT (id) DO UPDATE SET
         name=$2,price=$7,price_old=$8,image_url=$10,images=$11,url=$12,
-        category=$13,subcategory=$14,brand_logo=$5,on_sale=$20,updated_at=$22`;
+        category=$13,subcategory=$14,brand_logo=$5,on_sale=$20,updated_at=$22,regions=$23`;
     for (const p of products) {
       await client.query(text, [
         p.id, p.name, p.description || '', p.brand || '', p.brand_logo || '',
@@ -61,7 +62,7 @@ async function upsertMany(products, runStamp) {
         p.image_url || '', JSON.stringify(p.images || []), p.url || '',
         p.category || 'women', p.subcategory || '', p.feed_category || '',
         p.gender || 'unisex', p.color || '', p.size || '', p.material || '',
-        !!p.on_sale, p.network || 'admitad', runStamp,
+        !!p.on_sale, p.network || 'admitad', runStamp, p.regions || '',
       ]);
     }
     await client.query('COMMIT');
@@ -77,10 +78,24 @@ async function pruneOld(runStamp) {
   return r.rowCount;
 }
 
-async function query({ category, subcategory, gender, brand, advertiser, color, size, onSale, markdown, minprice, maxprice, q, sort, limit = 24, page = 1 } = {}) {
+const STRICT_REGIONS = (process.env.REGION_STRICT || '').toUpperCase().split(',').map(s => s.trim()).filter(Boolean);
+
+async function query({ category, subcategory, gender, brand, advertiser, color, size, onSale, markdown, minprice, maxprice, q, sort, region, limit = 24, page = 1 } = {}) {
   const where = []; const vals = []; let i = 1;
   // Always require a real image — products with no picture are hidden site-wide.
   where.push(`image_url IS NOT NULL AND image_url <> ''`);
+  // Geo filter: '' regions = global (all visitors); a tagged product (e.g. 'IN')
+  // shows only to that region. Strict regions see ONLY their own products.
+  const R = (region || '').toUpperCase();
+  if (R) {
+    if (STRICT_REGIONS.includes(R)) {
+      where.push(`(',' || COALESCE(regions,'') || ',') LIKE $${i++}`); vals.push(`%,${R},%`);
+    } else {
+      where.push(`(regions IS NULL OR regions = '' OR (',' || regions || ',') LIKE $${i++})`); vals.push(`%,${R},%`);
+    }
+  } else {
+    where.push(`(regions IS NULL OR regions = '')`);
+  }
   if (category)    { where.push(`category = $${i++}`); vals.push(category); }
   if (subcategory) { where.push(`subcategory = $${i++}`); vals.push(subcategory); }
   if (gender)      { where.push(`gender = $${i++}`); vals.push(gender); }

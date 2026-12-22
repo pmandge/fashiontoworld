@@ -329,11 +329,15 @@ app.get('/api/admitad/products', async (req, res) => {
     const hit = _prodCache.get(cacheKey);
     if (hit && Date.now() - hit.t < 180000) return res.json(hit.v);
     const { category, subcategory, gender, brand, advertiser, color, size, sale, minprice, maxprice, page = 1, limit = 24, sort, q } = req.query;
+    // Geo: explicit ?region= wins, else the visitor's detected region. Products
+    // tagged to a country (e.g. India feeds) show only to that country; global
+    // products show to everyone. See REGION_STRICT for India-only mode.
+    const region = (req.query.region || (req.geo && req.geo.region) || '').toUpperCase();
     const result = await productDb.query({
       category, subcategory, gender, brand, advertiser, color, size, onSale: sale === 'true',
       minprice: minprice ? parseFloat(minprice) : null,
       maxprice: maxprice ? parseFloat(maxprice) : null,
-      q, sort, page: parseInt(page), limit: parseInt(limit),
+      q, sort, region, page: parseInt(page), limit: parseInt(limit),
     });
     if (result.total === 0) {
       const empty = { products: [], total: 0, demo: true, note: 'product feeds syncing or none populated yet' };
