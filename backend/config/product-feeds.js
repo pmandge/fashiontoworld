@@ -29,20 +29,68 @@ const AWIN_COLUMNS = {
   color: 'colour', advertiser: 'merchant_name',
 };
 
+// Default column map for Google-Shopping-style CSV feeds (TradeTracker and
+// Commission Factory can both export in this layout). If your exported headers
+// differ, add the feed to HARDCODED with its own `columns` map instead.
+const GOOGLE_CSV_COLUMNS = {
+  id: 'id', name: 'title', description: 'description', brand: 'brand',
+  price: 'price', price_old: 'sale_price', currency: 'currency',
+  image_url: 'image_link', url: 'link', category: 'product_type',
+  color: 'color', size: 'size', advertiser: 'brand',
+};
+
+// Parse an optional regions field: "IN" or "IN+AE" / "IN,AE" → ['IN','AE'].
+// Empty/absent → [] meaning GLOBAL (shown to every visitor).
+function parseRegions(s) {
+  if (!s) return [];
+  return String(s).split(/[,+]/).map(x => x.trim().toUpperCase()).filter(Boolean);
+}
+
+// Pick a parser format from a loose hint (so India feeds can say csv/xml/google).
+function pickFormat(hint, network) {
+  const h = (hint || '').toLowerCase();
+  if (h === 'csv' || h === 'generic-csv') return 'generic-csv';
+  if (h === 'google' || h === 'google-xml' || h === 'xml') return 'google-xml';
+  if (h === 'admitad' || h === 'admitad-yml' || h === 'yml') return 'admitad-yml';
+  if ((network || '').toLowerCase() === 'awin') return 'generic-csv';
+  return h || 'admitad-yml';
+}
+
 function fromEnv() {
   const raw = process.env.PRODUCT_FEEDS;
   if (!raw) return [];
   return raw.split(';').map(entry => {
     const parts = entry.split('|').map(s => s.trim());
-    // Support both new 4-field and old 2-field (advertiser|url) formats
+    // 5-field: network|advertiser|format|url|regions  (regions optional)
+    // 4-field: network|advertiser|format|url
+    // 2-field (legacy): advertiser|url
     if (parts.length >= 4) {
-      const [network, advertiser, format, url] = parts;
-      const feed = { network, advertiser, format: format || 'admitad-yml', url };
+      const [network, advertiser, format, url, regions] = parts;
+      const feed = { network, advertiser, format: format || 'admitad-yml', url, regions: parseRegions(regions) };
       if ((network || '').toLowerCase() === 'awin') { feed.format = 'generic-csv'; feed.columns = AWIN_COLUMNS; feed.delimiter = ','; }
       return feed;
     }
     const [advertiser, url] = parts;
-    return { network: 'admitad', advertiser, format: 'admitad-yml', url };
+    return { network: 'admitad', advertiser, format: 'admitad-yml', url, regions: [] };
+  }).filter(f => f.url);
+}
+
+// India product feeds — one env var for every India-scoped feed regardless of
+// network (TradeTracker, Commission Factory, Admitad/Myntra...). Each entry:
+//   network|advertiser|format|url      (format: csv | google | admitad)
+// separated by ';'. Every product from these is tagged regions=['IN'], so it
+// shows to India visitors and is hidden from everyone else. CSV feeds use the
+// generic Google-Shopping column names by default (override in HARDCODED if yours differ).
+function indiaFromEnv() {
+  const raw = process.env.INDIA_FEEDS;
+  if (!raw) return [];
+  return raw.split(';').map(s => s.trim()).filter(Boolean).map(entry => {
+    const parts = entry.split('|').map(s => s.trim());
+    const [network, advertiser, format, url] = parts;
+    const fmt = pickFormat(format, network);
+    const feed = { network: network || 'tradetracker', advertiser: advertiser || 'India Store', format: fmt, url, regions: ['IN'] };
+    if (fmt === 'generic-csv') { feed.columns = GOOGLE_CSV_COLUMNS; feed.delimiter = feed.delimiter || ','; }
+    return feed;
   }).filter(f => f.url);
 }
 
@@ -86,7 +134,9 @@ const HARDCODED = [
 
 function getFeeds() {
   const env = fromEnv();
-  return [...env, ...awinFromEnv(), ...admitadFromEnv(), ...HARDCODED];
+  // Ensure every feed carries a `regions` array (default [] = global).
+  const withRegions = f => ({ regions: [], ...f });
+  return [...env, ...awinFromEnv(), ...admitadFromEnv(), ...indiaFromEnv(), ...HARDCODED].map(withRegions);
 }
 
 // Extra Admitad feeds added via env (avoids editing the long PRODUCT_FEEDS line).

@@ -35,11 +35,18 @@ async function syncAllFeeds() {
       let batch = [];
       let n = 0;
       const flush = async () => { if (batch.length) { await productDb.upsertMany(batch, runStamp); batch = []; } };
+      // Region-scoped feeds (e.g. India: TradeTracker/Commission Factory/Myntra)
+      // serve one country and don't ship worldwide — skip the worldwide gate and
+      // tag every product with the feed's regions so geo filtering can show them
+      // only to that country's visitors.
+      const feedRegions = (feed.regions || []).join(',');
+      const isRegional = (feed.regions || []).length > 0;
       try {
         await parseFeed(feed, {}, (p) => {
-          // Only keep products from worldwide-shipping stores
-          if ((feed.network || 'admitad') === 'admitad' && !shipsWorldwide(p.advertiser_name || feed.advertiser)) return;
+          // Only keep worldwide-shipping stores — but NOT for region-scoped feeds.
+          if (!isRegional && (feed.network || 'admitad') === 'admitad' && !shipsWorldwide(p.advertiser_name || feed.advertiser)) return;
           if (p.category === 'excluded') return; // drop non-fashion homeware/drinkware
+          p.regions = feedRegions; // '' = global, 'IN' = India-only, etc.
           batch.push(p); n++;
           if (batch.length >= 500) { const b = batch; batch = []; productDb.upsertMany(b, runStamp).catch(()=>{}); }
         });
